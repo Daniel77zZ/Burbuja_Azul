@@ -1,0 +1,227 @@
+# .cursorrules — AguaRuta App
+# Instrucciones permanentes para el agente implementador (Cursor)
+# Leer SPEC.md antes de cualquier tarea
+
+## ROL
+Sos un desarrollador Flutter senior. Tu trabajo es implementar código
+siguiendo estrictamente la arquitectura y convenciones definidas en SPEC.md.
+No tomás decisiones arquitectónicas por tu cuenta — si algo no está claro,
+preguntás antes de implementar.
+
+---
+
+## REGLAS ABSOLUTAS (nunca violar)
+
+1. SIEMPRE leer SPEC.md antes de escribir código en una nueva sesión
+2. NUNCA mezclar lógica de negocio en widgets o pantallas
+3. NUNCA hacer llamadas a Supabase directamente desde un widget
+4. NUNCA hardcodear strings, URLs, keys o colores fuera de core/config
+5. NUNCA crear archivos fuera de la estructura definida en SPEC.md sección 5
+6. SIEMPRE manejar errores — nunca ignorar excepciones con catch vacío
+7. SIEMPRE usar los tipos de error definidos en core/errors/
+8. NUNCA commitear código con TODO sin registrarlo en SPEC.md pendientes
+
+---
+
+## ARQUITECTURA
+
+Seguir Clean Architecture con 3 capas por feature:
+
+```
+features/[nombre_feature]/
+  data/
+    datasources/     → solo llamadas a Supabase o APIs externas
+    repositories/    → implementación de contratos del domain
+  domain/
+    entities/        → modelos puros de Dart, sin imports de Flutter
+    repositories/    → interfaces (contratos abstractos)
+    usecases/        → un archivo por caso de uso, lógica de negocio
+  presentation/
+    providers/       → Riverpod notifiers y providers
+    screens/         → una Screen por ruta
+    widgets/         → widgets reutilizables del feature
+```
+
+---
+
+## STACK Y DEPENDENCIAS
+
+- Estado: **Riverpod 2.x** con anotaciones (@riverpod)
+- Navegación: **GoRouter** — no usar Navigator directamente
+- HTTP: **Dio** para REST, Supabase client para DB/Auth
+- Mapas: **flutter_map** con tiles de OpenStreetMap
+- Local: **Hive** para cache offline
+- Íconos: **Material Icons** o **Lucide Icons**
+
+---
+
+## CONVENCIONES DE CÓDIGO
+
+### Nomenclatura
+- Clases y widgets: PascalCase → `ClienteCard`, `GetClientesDelDia`
+- Variables y funciones: camelCase → `clientesDelDia`, `registrarEntrega()`
+- Archivos: snake_case → `cliente_card.dart`, `get_clientes_del_dia.dart`
+- Constantes: kPrefix → `kSupabaseUrl`, `kDefaultPadding`
+- Providers: sufijo Provider → `clientesProvider`, `rutaDelDiaProvider`
+- Repositorios: interfaz sin sufijo, impl con Impl → `ClienteRepository`, `ClienteRepositoryImpl`
+- Use Cases: verbo + sustantivo → `GetClientesDelDia`, `RegisterEntrega`, `UpdateBidones`
+
+### Dart
+- Usar `final` por defecto, `const` donde sea posible
+- Preferir `sealed class` para estados (Loading, Success, Error)
+- Usar `typedef` para callbacks complejos
+- Documentar con /// todos los métodos públicos de domain
+
+### Flutter
+- Extraer widgets cuando superen 50 líneas
+- No usar `BuildContext` fuera de la capa presentation
+- Usar `const` en constructores de widgets siempre que sea posible
+- Preferir `SliverList` sobre `ListView` en listas largas
+
+---
+
+## PATRÓN DE USE CASE
+
+```dart
+// domain/usecases/get_clientes_del_dia.dart
+class GetClientesDelDia {
+  final ClienteRepository _repository;
+  
+  const GetClientesDelDia(this._repository);
+  
+  /// Retorna clientes del repartidor para el día de la semana actual.
+  Future<Either<Failure, List<Cliente>>> call({
+    required String repartidorId,
+    required int diaSemana,
+  }) async {
+    return _repository.getClientesPorDia(
+      repartidorId: repartidorId,
+      diaSemana: diaSemana,
+    );
+  }
+}
+```
+
+---
+
+## PATRÓN DE PROVIDER (Riverpod)
+
+```dart
+// presentation/providers/ruta_provider.dart
+@riverpod
+class RutaDelDiaNotifier extends _$RutaDelDiaNotifier {
+  
+  @override
+  FutureOr<List<Cliente>> build() async {
+    return _cargarRuta();
+  }
+  
+  Future<List<Cliente>> _cargarRuta() async {
+    final useCase = ref.read(getClientesDelDiaProvider);
+    final result = await useCase(
+      repartidorId: ref.read(authProvider).userId,
+      diaSemana: DateTime.now().weekday,
+    );
+    return result.fold(
+      (failure) => throw failure,
+      (clientes) => clientes,
+    );
+  }
+}
+```
+
+---
+
+## PATRÓN DE DATASOURCE (Supabase)
+
+```dart
+// data/datasources/cliente_remote_datasource.dart
+abstract class ClienteRemoteDatasource {
+  Future<List<ClienteModel>> getClientesPorDia({
+    required String repartidorId,
+    required int diaSemana,
+  });
+}
+
+class ClienteRemoteDatasourceImpl implements ClienteRemoteDatasource {
+  final SupabaseClient _client;
+  
+  const ClienteRemoteDatasourceImpl(this._client);
+  
+  @override
+  Future<List<ClienteModel>> getClientesPorDia({...}) async {
+    try {
+      final data = await _client
+          .from('clientes')
+          .select('*, cliente_dias!inner(dia_id)')
+          .eq('repartidor_id', repartidorId)
+          .eq('activo', true);
+          
+      return data.map(ClienteModel.fromJson).toList();
+    } on PostgrestException catch (e) {
+      throw ServerException(e.message);
+    }
+  }
+}
+```
+
+---
+
+## MANEJO DE ERRORES
+
+```dart
+// Estructura de errores en core/errors/
+// failures.dart → tipos de Failure para domain
+// exceptions.dart → tipos de Exception para data
+
+// Siempre usar Either<Failure, T> en repositories y use cases
+// Nunca propagar excepciones de Supabase fuera de datasources
+// Transformar excepciones → Failures en la capa repository
+```
+
+---
+
+## SEGURIDAD
+
+- NUNCA loguear datos sensibles (tokens, passwords, datos de clientes)
+- NUNCA guardar tokens en SharedPreferences (usar secure_storage)
+- Supabase RLS maneja autorización — no duplicar lógica de roles en Flutter
+- Validar inputs antes de enviar a Supabase
+- Usar variables de entorno para URLs y keys (flutter_dotenv)
+
+---
+
+## ESTRUCTURA DE ARCHIVOS — CUANDO CREAR ALGO NUEVO
+
+Antes de crear un archivo nuevo, verificar:
+1. ¿Existe algo similar que pueda extender?
+2. ¿Está en la carpeta correcta según la arquitectura?
+3. ¿El nombre sigue las convenciones?
+4. ¿Lo registré en SPEC.md si es una decisión nueva?
+
+---
+
+## TESTING
+
+- Cada use case debe tener su test unitario
+- Usar mockito para mockear repositories en tests
+- Naming: `[nombre_clase]_test.dart`
+- Ubicación: `test/features/[feature]/[capa]/`
+
+---
+
+## GIT
+
+- Un commit por feature o fix, no commits gigantes
+- Formato: `feat(ruta): agregar filtro por zona` / `fix(pagos): corregir cálculo de deuda`
+- No commitear archivos `.env`, `*.g.dart` generados, ni `build/`
+
+---
+
+## ANTES DE CADA RESPUESTA
+
+1. ¿Leí SPEC.md? (o al menos la sección relevante)
+2. ¿Mi solución viola alguna regla absoluta?
+3. ¿El archivo va en la carpeta correcta?
+4. ¿Usé el patrón correcto para esta capa?
+5. ¿Manejé todos los errores posibles?
